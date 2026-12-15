@@ -23,6 +23,15 @@ import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.ThumbUp
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
@@ -299,11 +308,37 @@ fun ChannelAvatar(url: String?, name: String, size: Int = 40) {
  * Full-width feed card: rounded thumbnail inside a 28 dp card, then avatar + title + meta.
  * The thumbnail sits 11 dp from the screen's edge (6 + 5), half the old 22 (Derek, 2026-10-31: wider thumbnails).
  */
+private val ambientCache = HashMap<String, Int>()
+
+/** Dominant dark tone of a thumbnail, for the card's ambient background glow. */
+@Composable
+private fun rememberAmbient(url: String?): Color {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val base = MaterialTheme.colorScheme.surfaceContainerLow
+    var rgb by remember(url) { mutableStateOf(url?.let { ambientCache[it] }) }
+    LaunchedEffect(url) {
+        if (url == null || rgb != null) return@LaunchedEffect
+        val bmp = runCatching {
+            val req = coil.request.ImageRequest.Builder(context).data(url).size(96, 54).allowHardware(false).build()
+            (coil.Coil.imageLoader(context).execute(req) as? coil.request.SuccessResult)
+                ?.drawable?.let { (it as? android.graphics.drawable.BitmapDrawable)?.bitmap }
+        }.getOrNull() ?: return@LaunchedEffect
+        val p = androidx.palette.graphics.Palette.from(bmp).maximumColorCount(12).generate()
+        val c = p.getDarkVibrantColor(p.getDarkMutedColor(p.getDominantColor(0)))
+        if (c != 0) { ambientCache[url] = c; rgb = c }
+    }
+    val target = rgb?.let { Color(it) } ?: base
+    return androidx.compose.animation.animateColorAsState(target, androidx.compose.animation.core.tween(500), label = "ambient").value
+}
+
 @Composable
 fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val c = MaterialTheme.colorScheme
     val menu = LocalVideoMenu.current
     val shape = RoundedCornerShape(28.dp)
+    val ambient = rememberAmbient(video.thumbnail)
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var liked by remember(video.id) { mutableStateOf(false) }
     Column(
         modifier = modifier
             .padding(horizontal = 6.dp, vertical = 7.dp)
@@ -311,7 +346,12 @@ fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifi
             .prefetchOnPress(video.id)
             .pressable(pressedScale = 0.97f, onLongClick = { menu(video) }, onClick = onClick)
             .clip(shape)
-            .background(c.surfaceContainerLow)
+            .background(
+                Brush.verticalGradient(
+                    0f to ambient.copy(alpha = 0.55f).compositeOver(c.surfaceContainerLow),
+                    1f to c.surfaceContainerLow,
+                ),
+            )
             .padding(5.dp),
     ) {
         Box {
@@ -319,25 +359,46 @@ fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifi
             DurationPill(video.durationSec, Modifier.align(Alignment.BottomEnd).padding(10.dp))
             ResumeBar(video.id, Modifier.align(Alignment.BottomStart))
         }
-        Row(modifier = Modifier.padding(start = 8.dp, end = 6.dp, top = 12.dp, bottom = 10.dp)) {
+        Text(
+            video.title,
+            fontWeight = FontWeight.Medium,
+            fontSize = 17.sp,
+            lineHeight = 23.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 12.dp),
+        )
+        Row(
+            modifier = Modifier.padding(start = 8.dp, end = 2.dp, top = 8.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             val openChannel = LocalChannelOpener.current
             Box(Modifier.pressable(enabled = video.channelUrl != null) { video.channelUrl?.let(openChannel) }) {
                 ChannelAvatar(video.avatar, video.channel)
             }
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text(
-                    video.title,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    lineHeight = 20.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(4.dp))
-                CardMeta(video)
+                Text(video.channel, color = c.onSurfaceVariant, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val rest = metaLine("", video.views, video.uploaded)
+                if (rest.isNotEmpty()) Text(rest, color = c.onSurfaceVariant, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            CardAction(if (liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp, "Like", if (liked) c.primary else c.onSurface) {
+                if (!Account.signedIn) return@CardAction
+                val before = liked
+                liked = !before
+                scope.launch { runCatching { InnerTube.setLike(video.id, if (before) LikeStatus.None else LikeStatus.Like) }.onFailure { liked = before } }
+            }
+            CardAction(Icons.Outlined.ChatBubbleOutline, "Comments", c.onSurface, onClick)
+            CardAction(Icons.Outlined.BookmarkBorder, "Save to playlist", c.onSurface) { menu(video) }
+            CardAction(Icons.Rounded.MoreVert, "More", c.onSurface) { menu(video) }
         }
+    }
+}
+
+@Composable
+private fun CardAction(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, tint: Color, onClick: () -> Unit) {
+    Box(Modifier.size(38.dp).clip(CircleShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Icon(icon, description, tint = tint, modifier = Modifier.size(22.dp))
     }
 }
 

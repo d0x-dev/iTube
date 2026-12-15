@@ -65,6 +65,10 @@ class FeedState(
         private set
     var selectedChip by mutableStateOf<String?>(null)
         private set
+    var shorts by mutableStateOf<List<VideoItem>>(emptyList())
+        private set
+    var sections by mutableStateOf<List<HomeSection>>(emptyList())
+        private set
     /** Home: switch the topic chip (null = All) and reload. */
     fun selectChip(chip: FeedChip?, onToken: (String?) -> Unit) {
         selectedChip = chip?.label?.takeIf { chip.token != null }
@@ -94,6 +98,7 @@ class FeedState(
             runCatching { if (freshOnRefresh && shown.isNotEmpty()) loadFresh() else loader(null) }
                 .onSuccess {
                     if (it.chips.isNotEmpty() && selectedChip == null) chips = it.chips
+                    shorts = it.shorts; sections = it.sections
                     videos = it.videos; recommendations = it.recommendations; collections = it.collections; next = it.next; generation++
                     if (freshOnRefresh) it.videos.forEach { v -> shown += v.id }
                     it.videos.take(prefetchTop).forEach { v -> StreamCache.prefetch(v.id) }
@@ -123,6 +128,16 @@ class FeedState(
                         collections = collections + page.collections.filter { seenCollections.add(it.url) }
                     }
                     if (freshOnRefresh) added.forEach { v -> shown += v.id }
+                    if (page.sections.isNotEmpty()) {
+                        val addedIds = added.mapTo(HashSet()) { it.id }
+                        sections = sections + page.sections.mapNotNull { s ->
+                            if (s is HomeSection.Videos) s.items.filter { it.id in addedIds }.takeIf { it.isNotEmpty() }?.let { HomeSection.Videos(it) } else s
+                        }
+                    }
+                    if (page.shorts.isNotEmpty()) {
+                        val seenShorts = shorts.mapTo(HashSet()) { it.id }
+                        shorts = shorts + page.shorts.filter { seenShorts.add(it.id) }
+                    }
                     next = page.next
                 }
                 .onFailure { error = friendly(it) }
@@ -221,13 +236,13 @@ class FeedState(
             pages++
         }
         if (fresh.isEmpty()) return first
-        return FeedPage(fresh.values.toList(), token, collections = first.collections)
+        return FeedPage(fresh.values.toList(), token, collections = first.collections, chips = first.chips, shorts = first.shorts, sections = first.sections)
     }
 
     fun reset() {
         job?.cancel()
         shown.clear()
-        videos = emptyList(); recommendations = emptyList(); collections = emptyList(); chips = emptyList(); selectedChip = null; next = null; loaded = false; loading = false; error = null
+        videos = emptyList(); recommendations = emptyList(); collections = emptyList(); chips = emptyList(); sections = emptyList(); selectedChip = null; next = null; loaded = false; loading = false; error = null
     }
 
     private companion object {

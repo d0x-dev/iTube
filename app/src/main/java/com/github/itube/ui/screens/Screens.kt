@@ -169,7 +169,27 @@ fun HomeScreen(
         resetKey = scrollToTop to lib.home.generation,
         header = { ScreenHeader(title = "iTube", brandMark = true) { UpdateAction(); AccountAction(onAccount) } },
     ) { top ->
-        if (signedIn) {
+        if (signedIn && lib.home.sections.isNotEmpty()) {
+            FeedList(
+                lib.home,
+                contentPadding.withTop(top),
+                onOpen,
+                videosOverride = emptyList(),
+                header = {
+                    if (lib.home.chips.isNotEmpty()) item(key = "homeChips") { HomeChipRow(lib) }
+                    lib.home.sections.forEachIndexed { i, section ->
+                        when (section) {
+                            is HomeSection.Videos -> items(section.items, key = { "v-${it.id}" }) { v -> VideoCard(v, onClick = { onOpen(v) }) }
+                            is HomeSection.Shorts -> item(key = "shorts-$i") { ShortsRail(section.title, section.items, onOpenShort) }
+                            is HomeSection.Shelf -> item(key = "shelf-$i") { HomeShelfCard(section, onOpen) }
+                            is HomeSection.Collections -> item(key = "mix-$i") { HomeCollectionsShelf(section.items, onPlayCollection) }
+                        }
+                    }
+                },
+                scrollToTop = scrollToTop,
+                indicatorTop = top,
+            )
+        } else if (signedIn) {
             FeedList(
                 lib.home,
                 contentPadding.withTop(top),
@@ -180,7 +200,7 @@ fun HomeScreen(
                 videoBatchSizes = listOf(3, 4),
                 afterVideoBatch = { list, batch ->
                     list.item(key = "homeShorts-$batch") {
-                        HomeShortsShelf(shorts.items, batch, onOpenShort)
+                        HomeShortsShelf(lib.home.shorts.ifEmpty { shorts.items }, batch, onOpenShort)
                     }
                     if (batch == 0 && lib.home.collections.isNotEmpty()) {
                         list.item(key = "homeMixesAndPlaylists") {
@@ -239,65 +259,69 @@ private fun HomeChipRow(lib: LibraryData) {
 /** A compact real Shorts rail, sourced from the same InnerTube feed as the Shorts tab. */
 @Composable
 private fun HomeShortsShelf(shorts: List<VideoItem>, shelfIndex: Int, onOpenShort: (VideoItem) -> Unit) {
-    val shelfShorts = shorts.drop(shelfIndex * 4).take(4)
-    if (shelfShorts.isEmpty()) return
+    ShortsRail("Shorts", shorts.drop(shelfIndex * 4).take(4), onOpenShort)
+}
+
+/** A sideways-sliding Shorts rail with each Short's caption and views, like YouTube's own. */
+@Composable
+private fun ShortsRail(title: String, shorts: List<VideoItem>, onOpenShort: (VideoItem) -> Unit) {
+    if (shorts.isEmpty()) return
     val menu = LocalVideoMenu.current
     Column(Modifier.padding(top = 4.dp, bottom = 6.dp)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("i", color = Color(0xFFFF0000), fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
-            Text("Shorts", fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+            Text(title.ifBlank { "Shorts" }, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
         }
-        shelfShorts.chunked(2).forEachIndexed { rowIndex, rowShorts ->
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                rowShorts.forEach { short ->
-                    Box(
-                        Modifier.weight(1f)
-                            .aspectRatio(9f / 16f)
-                            .prefetchOnPress(short.id)
-                            .pressable(pressedScale = 0.98f, onLongClick = { menu(short) }, onClick = { onOpenShort(short) })
-                            .clip(RoundedCornerShape(16.dp)),
-                    ) {
-                        Thumbnail(
-                            url = short.shortThumbnail,
-                            modifier = Modifier.fillMaxSize(),
-                            radius = 0,
-                            fallbackUrl = short.thumbnail,
-                        )
-                        Box(
-                            Modifier.fillMaxSize().background(
-                                Brush.verticalGradient(0.42f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.78f)),
-                            ),
-                        )
-                        if (rowIndex == 0) {
-                            Box(
-                                Modifier.align(Alignment.TopStart).padding(8.dp).clip(RoundedCornerShape(6.dp))
-                                    .background(Color.White).padding(horizontal = 8.dp, vertical = 3.dp),
-                            ) { Text("New", color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
-                        }
-                        Icon(
-                            Icons.Rounded.MoreVert,
-                            contentDescription = "Short options",
-                            tint = Color.White,
-                            modifier = Modifier.align(Alignment.TopEnd).padding(7.dp).size(19.dp)
-                                .clickable { menu(short) },
-                        )
-                        Text(
-                            short.title,
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            lineHeight = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 10.dp, vertical = 11.dp),
-                        )
+        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(shorts, key = { it.id }) { short ->
+                Box(
+                    Modifier.width(158.dp).aspectRatio(9f / 16f)
+                        .prefetchOnPress(short.id)
+                        .pressable(pressedScale = 0.98f, onLongClick = { menu(short) }, onClick = { onOpenShort(short) })
+                        .clip(RoundedCornerShape(16.dp)),
+                ) {
+                    Thumbnail(url = short.shortThumbnail, modifier = Modifier.fillMaxSize(), radius = 0, fallbackUrl = short.thumbnail)
+                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.8f))))
+                    Icon(
+                        Icons.Rounded.MoreVert, "Short options", tint = Color.White,
+                        modifier = Modifier.align(Alignment.TopEnd).padding(7.dp).size(19.dp).clickable { menu(short) },
+                    )
+                    Column(Modifier.align(Alignment.BottomStart).padding(horizontal = 10.dp, vertical = 11.dp)) {
+                        Text(short.title, color = Color.White, fontSize = 14.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (short.views > 0) Text("${formatCount(short.views)} views", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
                     }
                 }
-                if (rowShorts.size == 1) Spacer(Modifier.weight(1f))
             }
+        }
+    }
+}
+
+/** A titled YouTube shelf ("Watch together", "Latest posts", ...): header, description, first item, Show more. */
+@Composable
+private fun HomeShelfCard(shelf: HomeSection.Shelf, onOpen: (VideoItem) -> Unit) {
+    val c = MaterialTheme.colorScheme
+    var expanded by remember(shelf.title) { mutableStateOf(false) }
+    Column(Modifier.padding(top = 10.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (shelf.avatar != null) {
+                ChannelAvatar(shelf.avatar, shelf.title, size = 44)
+                Spacer(Modifier.width(12.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(shelf.title, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                shelf.subtitle?.let { Text(it, color = c.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
+            }
+        }
+        shelf.description?.let {
+            Text(it, color = c.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp))
+        }
+        (if (expanded) shelf.items else shelf.items.take(1)).forEach { v -> VideoCard(v, onClick = { onOpen(v) }) }
+        if (shelf.items.size > 1) {
+            Box(
+                Modifier.padding(horizontal = 18.dp, vertical = 6.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp))
+                    .background(c.surfaceContainerHigh).clickable { expanded = !expanded }.padding(vertical = 13.dp),
+                contentAlignment = Alignment.Center,
+            ) { Text(if (expanded) "Show less" else "Show more", fontWeight = FontWeight.SemiBold) }
         }
     }
 }

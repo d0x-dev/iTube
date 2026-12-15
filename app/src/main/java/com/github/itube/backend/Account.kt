@@ -40,7 +40,19 @@ data class FeedPage(
     val collections: List<PublicCollection> = emptyList(),
     /** The Home feed's own topic chips ("All", "Music", "Gaming", ...) from the signed-in account. */
     val chips: List<FeedChip> = emptyList(),
+    /** Shorts shelf items from the Home response itself, with their real captions and view counts. */
+    val shorts: List<VideoItem> = emptyList(),
+    /** The Home feed in YouTube's own order: video runs, Shorts rails, shelves ("Watch together"), mixes. */
+    val sections: List<HomeSection> = emptyList(),
 )
+
+@Immutable
+sealed interface HomeSection {
+    data class Videos(val items: List<VideoItem>) : HomeSection
+    data class Shorts(val title: String, val items: List<VideoItem>) : HomeSection
+    data class Shelf(val title: String, val subtitle: String?, val description: String?, val avatar: String?, val items: List<VideoItem>) : HomeSection
+    data class Collections(val items: List<PublicCollection>) : HomeSection
+}
 
 /** One topic chip of the signed-in Home feed; [token] is its continuation (null = plain Home). */
 @Immutable
@@ -310,7 +322,96 @@ object InnerTube {
         page.copy(
             collections = if (next == null && chip == null) parseHomeCollections(root) else emptyList(),
             chips = if (next == null) parseChips(root) else emptyList(),
+            shorts = parseHomeShorts(root),
+            sections = runCatching { parseHomeSections(root) }.getOrDefault(emptyList()),
         )
+    }
+
+    /** Walks the feed's rich grid / continuation items in order and keeps YouTube's own layout. */
+    internal fun parseHomeSections(root: JSONObject): List<HomeSection> {
+        val arrays = mutableListOf<JSONArray>()
+        fun find(node: Any?) {
+            when (node) {
+                is JSONObject -> node.keys().forEach { k ->
+                    val v = node.opt(k)
+                    val rich = v is JSONArray && (k == "contents" || k == "continuationItems") &&
+                        (0 until v.length()).any { i -> v.optJSONObject(i)?.let { it.has("richItemRenderer") || it.has("richSectionRenderer") } == true }
+                    if (rich) arrays += v as JSONArray else find(v)
+                }
+                is JSONArray -> for (i in 0 until node.length()) find(node.opt(i))
+            }
+        }
+        find(root)
+        val out = mutableListOf<HomeSection>()
+        val pending = mutableListOf<VideoItem>()
+        fun flush() { if (pending.isNotEmpty()) { out += HomeSection.Videos(pending.toList()); pending.clear() } }
+        for (arr in arrays) for (i in 0 until arr.length()) {
+            val el = arr.optJSONObject(i) ?: continue
+            when {
+                el.has("richItemRenderer") -> {
+                    val vids = parseFeed(el).videos
+                    if (vids.isNotEmpty()) { pending += vids; continue }
+                    val shorts = parseHomeShorts(el)
+                    if (shorts.isNotEmpty()) { flush(); out += HomeSection.Shorts("Shorts", shorts); continue }
+                    val mixes = parseHomeCollections(el)
+                    if (mixes.isNotEmpty()) { flush(); out += HomeSection.Collections(mixes) }
+                }
+                el.has("richSectionRenderer") -> { flush(); parseSection(el)?.let { out += it } }
+            }
+        }
+        flush()
+        return out
+    }
+
+    private fun parseSection(el: JSONObject): HomeSection? {
+        val content = el.optJSONObject("richSectionRenderer")?.optJSONObject("content") ?: return null
+        val node = content.optJSONObject("richShelfRenderer") ?: content.optJSONObject("reelShelfRenderer")
+            ?: content.keys().asSequence().mapNotNull { content.optJSONObject(it) }.firstOrNull() ?: return null
+        val title = node.text("title").orEmpty()
+        val shorts = parseHomeShorts(node)
+        if (shorts.isNotEmpty()) return HomeSection.Shorts(title.ifBlank { "Shorts" }, shorts)
+        val items = parseShelfItems(node)
+        if (items.isEmpty()) return null
+        return HomeSection.Shelf(title, node.text("subtitle"), node.text("description"), node.thumbnails()?.lastOrNull(), items)
+    }
+
+    /** Shelf entries: normal videos, else generic lockups (stations, live streams, premieres). */
+    private fun parseShelfItems(node: JSONObject): List<VideoItem> {
+        val vids = parseFeed(node).videos
+        if (vids.isNotEmpty()) return vids
+        val out = LinkedHashMap<String, VideoItem>()
+        node.walk { key, obj ->
+            if (key != "lockupViewModel") return@walk
+            val id = obj.optString("contentId")
+            if (id.length != 11) return@walk
+            val meta = obj.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")
+            val rows = meta?.optJSONObject("metadata")?.optJSONObject("contentMetadataViewModel")?.optJSONArray("metadataRows")
+            fun part(r: Int) = rows?.optJSONObject(r)?.optJSONArray("metadataParts")?.optJSONObject(0)
+                ?.optJSONObject("text")?.optString("content")?.ifBlank { null }
+            out.putIfAbsent(
+                id,
+                VideoItem(
+                    id = id,
+                    title = meta?.optJSONObject("title")?.optString("content").orEmpty(),
+                    channel = part(0).orEmpty(),
+                    thumbnail = obj.thumbnails()?.lastOrNull() ?: obj.firstImageSource(),
+                    views = -1L,
+                    uploaded = part(1),
+                ),
+            )
+        }
+        return out.values.toList()
+    }
+
+    private fun parseHomeShorts(root: JSONObject): List<VideoItem> {
+        val out = LinkedHashMap<String, VideoItem>()
+        root.walk { key, obj ->
+            when (key) {
+                "shortsLockupViewModel" -> parseShortsLockup(obj)?.let { out.putIfAbsent(it.id, it) }
+                "reelItemRenderer" -> parseReelItem(obj)?.let { out.putIfAbsent(it.id, it) }
+            }
+        }
+        return out.values.toList()
     }
 
     /** The real topic chips of the account's Home ("All", "Music", "Live", per-account suggestions). */
@@ -321,6 +422,16 @@ object InnerTube {
                 val label = obj.text("text") ?: return@walk
                 val token = obj.optJSONObject("navigationEndpoint")?.collectStrings("token")?.firstOrNull()
                 out += FeedChip(label, token, obj.optBoolean("isSelected"))
+            }
+        }
+        // Newer web clients send the same chips as chipViewModel (this is where "Custom feed" lives).
+        root.walk { key, obj ->
+            if (key == "chipViewModel") {
+                val label = obj.optString("text").ifBlank { null } ?: return@walk
+                val token = obj.collectStrings("token").firstOrNull()
+                val selected = obj.optBoolean("isSelected") || obj.optString("style").contains("SELECTED") ||
+                    obj.optString("selected") == "true"
+                out += FeedChip(label, token, selected)
             }
         }
         return out.distinctBy { it.label }
