@@ -259,6 +259,17 @@ private class StreamRecoverer(
         val id = item.mediaId
         if (id.isBlank() || OfflineMedia.isOffline(id)) return
         val position = player.currentPosition.coerceAtLeast(0L)
+        // 1440p/2160p that this phone or YouTube refuses: drop to 1080p instead of failing for good.
+        val chosen = QualityPreference.height
+        if (chosen != null && chosen > 1080 &&
+            (error.errorCode in 4001..4005 || error.errorCode in 3001..3004 || error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)
+        ) {
+            Log.w("AirStream", "${chosen}p failed (${error.errorCodeName}); falling back to 1080p")
+            QualityPreference.set(1080)
+            StreamCache.invalidate(id)
+            resolveAndResume(item, position)
+            return
+        }
         if (id == lastId && position < lastPositionMs + PROGRESS_MS && error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) {
             Log.w("AirStream", "stream refused again for $id at ${position / 1000}s; giving up")
             return

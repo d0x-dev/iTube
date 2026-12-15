@@ -38,7 +38,13 @@ data class FeedPage(
     val recommendations: List<VideoItem> = emptyList(),
     /** Playlist and Mix cards present in the Home feed; tapping one can queue its full contents. */
     val collections: List<PublicCollection> = emptyList(),
+    /** The Home feed's own topic chips ("All", "Music", "Gaming", ...) from the signed-in account. */
+    val chips: List<FeedChip> = emptyList(),
 )
+
+/** One topic chip of the signed-in Home feed; [token] is its continuation (null = plain Home). */
+@Immutable
+data class FeedChip(val label: String, val token: String?, val selected: Boolean)
 
 enum class LikeStatus { Like, Dislike, None }
 
@@ -67,12 +73,16 @@ object Account {
     private val cookies = linkedMapOf<String, String>()
     private var clientVersion = FALLBACK_CLIENT_VERSION
     private var visitorData: String? = null
+    private var userAgent: String? = null
+    private var dataSyncId: String? = null
 
     fun init(context: Context) {
         val s = SecureStore(context, "account").also { store = it }
         s.get(KEY_COOKIES)?.let { parseCookieHeader(it, cookies) }
         s.get(KEY_CLIENT_VERSION)?.let { clientVersion = it }
         visitorData = s.get(KEY_VISITOR)
+        userAgent = s.get(KEY_UA)
+        dataSyncId = s.get(KEY_DSID)
         val name = s.get(KEY_NAME)
         if (name != null && cookies.containsKey("SAPISID")) {
             profile = Profile(name, s.get(KEY_HANDLE), s.get(KEY_AVATAR))
@@ -86,12 +96,17 @@ object Account {
     }
 
     /** Takes over the WebView session: stores the cookies, then loads the account's name. */
-    suspend fun completeSignIn(cookieHeader: String) = withContext(Dispatchers.IO) {
+    suspend fun completeSignIn(cookieHeader: String, webConfigJson: String? = null, webUserAgent: String? = null) = withContext(Dispatchers.IO) {
         synchronized(cookies) {
             cookies.clear()
             parseCookieHeader(cookieHeader, cookies)
         }
         persistCookies()
+        // Use the exact browser identity the session was created with, and the config the
+        // logged-in youtube.com page itself reported (client version, visitor, account id).
+        userAgent = webUserAgent?.takeIf { it.isNotBlank() }
+        store?.put(KEY_UA, userAgent)
+        applyWebConfig(webConfigJson)
         refreshClientConfig()
         val menu = InnerTube.post("account/account_menu", JSONObject())
         var found: Profile? = null
@@ -120,11 +135,29 @@ object Account {
         android.webkit.CookieManager.getInstance().apply { removeAllCookies(null); flush() }
     }
 
+    private fun applyWebConfig(json: String?) {
+        val o = runCatching { JSONObject(json.orEmpty()) }.getOrNull() ?: return
+        o.optString("v").ifBlank { null }?.let { clientVersion = it }
+        o.optString("vd").ifBlank { null }?.let { visitorData = it }
+        dataSyncId = o.optString("ds").ifBlank { null }
+        store?.put(KEY_CLIENT_VERSION, clientVersion)
+        store?.put(KEY_VISITOR, visitorData)
+        store?.put(KEY_DSID, dataSyncId)
+    }
+
+    /** Brand/delegated accounts need onBehalfOfUser; DATASYNC_ID is "page||user" for those. */
+    internal fun onBehalfOfUser(): String? {
+        val parts = dataSyncId?.split("||") ?: return null
+        return if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) parts[0] else null
+    }
+
+    internal fun userAgent(): String = userAgent ?: Net.USER_AGENT
+
     /** youtube.com embeds the current web client version; requests with a stale one get odd results. */
     private fun refreshClientConfig() {
         runCatching {
             val request = Request.Builder().url("https://www.youtube.com/?hl=en")
-                .header("User-Agent", Net.USER_AGENT)
+                .header("User-Agent", userAgent())
                 .header("Cookie", cookieHeader())
                 .build()
             Net.client.newCall(request).execute().use { r ->
@@ -137,6 +170,8 @@ object Account {
             store?.put(KEY_VISITOR, visitorData)
         }
     }
+
+    internal fun refreshConfig() = refreshClientConfig()
 
     internal fun clientVersion() = clientVersion
     internal fun visitorData() = visitorData
@@ -187,7 +222,9 @@ object Account {
     }
 
     const val ORIGIN = "https://www.youtube.com"
-    private const val FALLBACK_CLIENT_VERSION = "2.20260901.00.00"
+    private const val FALLBACK_CLIENT_VERSION = "2.20261201.01.00"
+    private const val KEY_UA = "user_agent"
+    private const val KEY_DSID = "datasync_id"
     private const val KEY_COOKIES = "cookies"
     private const val KEY_CLIENT_VERSION = "client_version"
     private const val KEY_VISITOR = "visitor"
@@ -221,12 +258,13 @@ object InnerTube {
                     .put("hl", "en")
                     .put("gl", "US")
                     .apply { Account.visitorData()?.let { put("visitorData", it) } },
-            ),
+            ).apply { if (auth != null) Account.onBehalfOfUser()?.let { put("user", JSONObject().put("onBehalfOfUser", it)) } },
         )
         val request = Request.Builder()
             .url("$BASE$endpoint?prettyPrint=false")
             .post(body.toString().toRequestBody(JSON_TYPE))
-            .header("User-Agent", Net.USER_AGENT)
+            .header("User-Agent", Account.userAgent())
+            .header("Accept-Language", "en-US,en;q=0.9")
             .apply { if (auth != null) { header("Cookie", Account.cookieHeader()); header("Authorization", auth) } }
             .header("Origin", Account.ORIGIN)
             .header("X-Origin", Account.ORIGIN)
@@ -254,11 +292,38 @@ object InnerTube {
         parseFeed(post("browse", body), includeShorts = browseId.startsWith("VL"))
     }
 
-    suspend fun home(next: String? = null): FeedPage = withContext(Dispatchers.IO) {
-        val body = if (next != null) JSONObject().put("continuation", next)
-        else JSONObject().put("browseId", "FEwhat_to_watch")
-        val root = postAny("browse", body)
-        parseFeed(root).copy(collections = if (next == null) parseHomeCollections(root) else emptyList())
+    suspend fun home(next: String? = null, chip: String? = null): FeedPage = withContext(Dispatchers.IO) {
+        val token = next ?: chip
+        fun request(): JSONObject {
+            val body = if (token != null) JSONObject().put("continuation", token)
+            else JSONObject().put("browseId", "FEwhat_to_watch")
+            return postAny("browse", body)
+        }
+        var root = request()
+        var page = parseFeed(root)
+        // An empty first page means a stale client config; refresh it once and retry.
+        if (page.videos.isEmpty() && next == null && Account.signedIn) {
+            Account.refreshConfig()
+            root = request()
+            page = parseFeed(root)
+        }
+        page.copy(
+            collections = if (next == null && chip == null) parseHomeCollections(root) else emptyList(),
+            chips = if (next == null) parseChips(root) else emptyList(),
+        )
+    }
+
+    /** The real topic chips of the account's Home ("All", "Music", "Live", per-account suggestions). */
+    internal fun parseChips(root: JSONObject): List<FeedChip> {
+        val out = mutableListOf<FeedChip>()
+        root.walk { key, obj ->
+            if (key == "chipCloudChipRenderer") {
+                val label = obj.text("text") ?: return@walk
+                val token = obj.optJSONObject("navigationEndpoint")?.collectStrings("token")?.firstOrNull()
+                out += FeedChip(label, token, obj.optBoolean("isSelected"))
+            }
+        }
+        return out.distinctBy { it.label }
     }
 
     /** Real playlist and auto-Mix shelves from the signed-in Home response. */

@@ -174,6 +174,9 @@ fun HomeScreen(
                 lib.home,
                 contentPadding.withTop(top),
                 onOpen,
+                header = {
+                    if (lib.home.chips.isNotEmpty()) item(key = "homeChips") { HomeChipRow(lib) }
+                },
                 videoBatchSizes = listOf(3, 4),
                 afterVideoBatch = { list, batch ->
                     list.item(key = "homeShorts-$batch") {
@@ -204,6 +207,30 @@ fun HomeScreen(
                         },
                     )
                 }
+            }
+        }
+    }
+}
+
+/** YouTube's own Home topic chips, taken from the signed-in account ("All", "Music", "Live", ...). */
+@Composable
+private fun HomeChipRow(lib: LibraryData) {
+    val c = MaterialTheme.colorScheme
+    val feed = lib.home
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(feed.chips, key = { it.label }) { chip ->
+            val selected = if (feed.selectedChip == null) chip.label == feed.chips.first().label else feed.selectedChip == chip.label
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (selected) c.onSurface else c.surfaceVariant)
+                    .clickable { feed.selectChip(if (chip.label == feed.chips.first().label) null else chip) { lib.homeChipToken = it } }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Text(chip.label, color = if (selected) c.surface else c.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             }
         }
     }

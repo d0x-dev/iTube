@@ -139,8 +139,13 @@ fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
                                 val header = cookies.getCookie(Account.ORIGIN)
                                 if (!Account.looksSignedIn(header)) return
                                 finishing = true
-                                scope.launch {
-                                    runCatching { Account.completeSignIn(header) }
+                                val ua = view.settings.userAgentString
+                                view.evaluateJavascript(
+                                    "(function(){try{var c=(window.yt&&yt.config_)||{};return JSON.stringify({v:c.INNERTUBE_CLIENT_VERSION,vd:c.VISITOR_DATA,ds:c.DATASYNC_ID})}catch(e){return '{}'}})()",
+                                ) { raw ->
+                                  val cfg = runCatching { org.json.JSONTokener(raw).nextValue() as? String }.getOrNull()
+                                  scope.launch {
+                                    runCatching { Account.completeSignIn(cookies.getCookie(Account.ORIGIN) ?: header, cfg, ua) }
                                         .onSuccess {
                                             cookies.removeAllCookies(null)
                                             cookies.flush()
@@ -150,6 +155,7 @@ fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
                                             finishing = false
                                             error = "Signed in, but YouTube didn't answer. Check your connection and try again."
                                         }
+                                  }
                                 }
                             }
                         }

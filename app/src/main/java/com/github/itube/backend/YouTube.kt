@@ -726,6 +726,33 @@ object StreamSelection {
     /** Above this height, phones gain little and pay a lot in data. */
     private const val MAX_HEIGHT = 1080
 
+    /** Whether this phone has a decoder for the stream's codec at its size (VP9/AV1 at 4K often not). */
+    private fun decodable(s: VideoStream): Boolean {
+        val codec = s.codec.orEmpty().lowercase()
+        val mime = when {
+            codec.startsWith("avc") -> "video/avc"
+            codec.startsWith("vp09") || codec.startsWith("vp9") -> "video/x-vnd.on2.vp9"
+            codec.startsWith("av01") -> "video/av01"
+            codec.startsWith("hev") || codec.startsWith("hvc") -> "video/hevc"
+            else -> return true
+        }
+        return runCatching {
+            android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+                !info.isEncoder && info.supportedTypes.any { it.equals(mime, true) } && runCatching {
+                    info.getCapabilitiesForType(mime).videoCapabilities
+                        ?.isSizeSupported(maxOf(s.width, s.height), minOf(s.width, s.height)) ?: true
+                }.getOrDefault(false)
+            }
+        }.getOrDefault(true)
+    }
+
+    private fun codecRank(s: VideoStream) = when {
+        s.codec?.startsWith("avc") == true -> 0
+        s.codec?.startsWith("vp09") == true || s.codec?.startsWith("vp9") == true -> 1
+        s.codec?.startsWith("av01") == true -> 3
+        else -> 2
+    }
+
     data class Picked(val video: VideoStream?, val audio: AudioStream?, val muxed: VideoStream?) {
         val isPlayable get() = (video != null && audio != null) || muxed != null
         /** What will actually play: the separate streams, or the combined fallback. */
@@ -741,13 +768,14 @@ object StreamSelection {
             else -> 2
         }
         val candidates = info.videoOnlyStreams
-            .filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.height > 0 }
+            .filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.height > 0 && it.width.let { w -> w <= 0 || decodable(it) } }
         val chosen = QualityPreference.height
         // A chosen height plays exactly if offered, else the nearest below it. Auto caps at 1080p.
         val ceiling = chosen ?: MAX_HEIGHT
         val video = (candidates.filter { it.height <= ceiling }.ifEmpty { candidates })
             .sortedWith(
                 compareBy<VideoStream> { if (it.height <= ceiling) ceiling - it.height else it.height }
+                    .thenBy { codecRank(it) }
                     .thenBy { formatRank(it.format) },
             )
             .firstOrNull()
@@ -783,7 +811,7 @@ object StreamSelection {
     }
 
     fun heights(info: StreamInfo): List<Int> = info.videoOnlyStreams
-        .filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.height > 0 }
+        .filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.height > 0 && decodable(it) }
         .map { it.height }
         .distinct()
         .sortedDescending()

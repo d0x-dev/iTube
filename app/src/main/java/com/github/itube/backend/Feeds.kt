@@ -60,6 +60,18 @@ class FeedState(
     /** Bumped when a refresh lands; lists scroll back to the top on it. */
     var generation by mutableStateOf(0)
         private set
+    /** Topic chips of the feed (Home), as the account's YouTube shows them. */
+    var chips by mutableStateOf<List<FeedChip>>(emptyList())
+        private set
+    var selectedChip by mutableStateOf<String?>(null)
+        private set
+    /** Home: switch the topic chip (null = All) and reload. */
+    fun selectChip(chip: FeedChip?, onToken: (String?) -> Unit) {
+        selectedChip = chip?.label?.takeIf { chip.token != null }
+        onToken(chip?.token)
+        shown.clear()
+        refresh()
+    }
     /** A pull/button refresh is running (the first load shows its own spinner). */
     var refreshing by mutableStateOf(false)
         private set
@@ -81,6 +93,7 @@ class FeedState(
         job = scope.launch {
             runCatching { if (freshOnRefresh && shown.isNotEmpty()) loadFresh() else loader(null) }
                 .onSuccess {
+                    if (it.chips.isNotEmpty() && selectedChip == null) chips = it.chips
                     videos = it.videos; recommendations = it.recommendations; collections = it.collections; next = it.next; generation++
                     if (freshOnRefresh) it.videos.forEach { v -> shown += v.id }
                     it.videos.take(prefetchTop).forEach { v -> StreamCache.prefetch(v.id) }
@@ -214,7 +227,7 @@ class FeedState(
     fun reset() {
         job?.cancel()
         shown.clear()
-        videos = emptyList(); recommendations = emptyList(); collections = emptyList(); next = null; loaded = false; loading = false; error = null
+        videos = emptyList(); recommendations = emptyList(); collections = emptyList(); chips = emptyList(); selectedChip = null; next = null; loaded = false; loading = false; error = null
     }
 
     private companion object {
@@ -231,7 +244,8 @@ class FeedState(
 /** Everything the signed-in tabs show, kept above the tab switcher so it survives tab changes. */
 @Stable
 class LibraryData(scope: CoroutineScope) {
-    val home = FeedState(scope, prefetchTop = 2, freshOnRefresh = true) { InnerTube.home(it) }
+    @Volatile var homeChipToken: String? = null
+    val home = FeedState(scope, prefetchTop = 2, freshOnRefresh = true) { InnerTube.home(it, homeChipToken) }
     val subscriptions = FeedState(scope, prefetchTop = 2) { InnerTube.subscriptionsFeed(it) }
     val history = FeedState(scope) { InnerTube.history(it) }
     var channels by mutableStateOf<List<ChannelRef>>(emptyList())
