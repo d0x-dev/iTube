@@ -500,6 +500,7 @@ fun AirStreamApp() {
             LocalVideoSurface provides if (pip.active) NoVideoSurface else sharedSurface,
             LocalPictureInPicture provides pip,
             LocalVideoMenu provides { optionsFor = it },
+            LocalSavePlaylist provides { player.openPlaylists(it) },
             LocalPlaylistMenu provides { playlistOptionsFor = it },
             LocalChannelOpener provides { url -> showChannel(url) },
             LocalCollectionOpener provides { collection -> showPublicCollection(collection) },

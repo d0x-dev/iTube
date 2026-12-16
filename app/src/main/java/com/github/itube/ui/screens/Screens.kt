@@ -262,34 +262,45 @@ private fun HomeShortsShelf(shorts: List<VideoItem>, shelfIndex: Int, onOpenShor
     ShortsRail("Shorts", shorts.drop(shelfIndex * 4).take(4), onOpenShort)
 }
 
-/** A sideways-sliding Shorts rail with each Short's caption and views, like YouTube's own. */
+/** Shorts in 2x2 groups (same size as the original shelf), each with its caption and views. */
 @Composable
 private fun ShortsRail(title: String, shorts: List<VideoItem>, onOpenShort: (VideoItem) -> Unit) {
     if (shorts.isEmpty()) return
     val menu = LocalVideoMenu.current
-    Column(Modifier.padding(top = 4.dp, bottom = 6.dp)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("i", color = Color(0xFFFF0000), fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
-            Text(title.ifBlank { "Shorts" }, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
-        }
-        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(shorts, key = { it.id }) { short ->
-                Box(
-                    Modifier.width(158.dp).aspectRatio(9f / 16f)
-                        .prefetchOnPress(short.id)
-                        .pressable(pressedScale = 0.98f, onLongClick = { menu(short) }, onClick = { onOpenShort(short) })
-                        .clip(RoundedCornerShape(16.dp)),
-                ) {
-                    Thumbnail(url = short.shortThumbnail, modifier = Modifier.fillMaxSize(), radius = 0, fallbackUrl = short.thumbnail)
-                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.8f))))
-                    Icon(
-                        Icons.Rounded.MoreVert, "Short options", tint = Color.White,
-                        modifier = Modifier.align(Alignment.TopEnd).padding(7.dp).size(19.dp).clickable { menu(short) },
-                    )
-                    Column(Modifier.align(Alignment.BottomStart).padding(horizontal = 10.dp, vertical = 11.dp)) {
-                        Text(short.title, color = Color.White, fontSize = 14.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        if (short.views > 0) Text("${formatCount(short.views)} views", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+    shorts.chunked(4).forEachIndexed { group, shelfShorts ->
+        Column(Modifier.padding(top = 4.dp, bottom = 6.dp)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("i", color = Color(0xFFFF0000), fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+                Text(title.ifBlank { "Shorts" }, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+            }
+            shelfShorts.chunked(2).forEachIndexed { rowIndex, rowShorts ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    rowShorts.forEach { short ->
+                        Box(
+                            Modifier.weight(1f).aspectRatio(9f / 16f)
+                                .prefetchOnPress(short.id)
+                                .pressable(pressedScale = 0.98f, onLongClick = { menu(short) }, onClick = { onOpenShort(short) })
+                                .clip(RoundedCornerShape(16.dp)),
+                        ) {
+                            Thumbnail(url = short.shortThumbnail, modifier = Modifier.fillMaxSize(), radius = 0, fallbackUrl = short.thumbnail)
+                            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.42f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.78f))))
+                            if (group == 0 && rowIndex == 0) {
+                                Box(
+                                    Modifier.align(Alignment.TopStart).padding(8.dp).clip(RoundedCornerShape(6.dp))
+                                        .background(Color.White).padding(horizontal = 8.dp, vertical = 3.dp),
+                                ) { Text("New", color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                            }
+                            Icon(
+                                Icons.Rounded.MoreVert, "Short options", tint = Color.White,
+                                modifier = Modifier.align(Alignment.TopEnd).padding(7.dp).size(19.dp).clickable { menu(short) },
+                            )
+                            Column(Modifier.align(Alignment.BottomStart).padding(horizontal = 10.dp, vertical = 11.dp)) {
+                                Text(short.title, color = Color.White, fontSize = 14.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                if (short.views > 0) Text("${formatCount(short.views)} views", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+                            }
+                        }
                     }
+                    if (rowShorts.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
         }

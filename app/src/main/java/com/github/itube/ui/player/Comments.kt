@@ -24,6 +24,9 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -357,19 +360,34 @@ fun CommentsCard(state: CommentsState, onOpen: () -> Unit) {
 @Composable
 fun CommentsPanel(state: CommentsState, partialTop: Dp, onClose: () -> Unit) {
     val c = MaterialTheme.colorScheme
-    var selectedSort by remember { mutableStateOf("Top") }
+    var selectedSort by remember { mutableStateOf("Top comments") }
+    var sortOpen by remember { mutableStateOf(false) }
+    var focusTick by remember { mutableStateOf(0) }
     PlayerPanel(
         partialTop = partialTop,
         onClose = onClose,
         closeLabel = "Close comments",
-        containerColor = if (isDarkTheme()) c.surface else Color.White,
+        containerColor = if (isDarkTheme()) Color(0xFF0F0F0F) else Color.White,
         title = {
-            Icon(painterResource(R.drawable.ic_comment), null, tint = c.onSurface, modifier = Modifier.size(19.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Comments", fontFamily = RoundedHeavy, fontWeight = FontWeight.ExtraBold, fontSize = 21.sp)
-            if (state.total > 0) {
-                Spacer(Modifier.width(8.dp))
-                Text(formatCount(state.total.toLong()), color = c.onSurfaceVariant, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Text(
+                "${if (state.total > 0) formatCount(state.total.toLong()) + " " else ""}Comments",
+                fontWeight = FontWeight.Bold, fontSize = 21.sp,
+            )
+            Spacer(Modifier.weight(1f))
+            Box {
+                Row(Modifier.pressable { sortOpen = true }.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.AutoMirrored.Rounded.Sort, "Sort by", tint = c.onSurface, modifier = Modifier.size(24.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text("Sort by", fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                }
+                androidx.compose.material3.DropdownMenu(expanded = sortOpen, onDismissRequest = { sortOpen = false }) {
+                    listOf("Top comments", "Newest first").forEach { label ->
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text(label, fontWeight = if (label == selectedSort) FontWeight.Bold else FontWeight.Normal) },
+                            onClick = { selectedSort = label; sortOpen = false },
+                        )
+                    }
+                }
             }
         },
     ) { listModifier ->
@@ -379,23 +397,17 @@ fun CommentsPanel(state: CommentsState, partialTop: Dp, onClose: () -> Unit) {
         }
         LaunchedEffect(nearEnd) { if (nearEnd) state.loadMore() }
         LazyColumn(state = list, modifier = listModifier) {
-            item {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    listOf("Top", "Topics", "Timed", "Newest").forEach { label ->
-                        val selected = selectedSort == label
-                        Text(
-                            label,
-                            color = if (selected) c.onPrimary else c.onSurface,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.clip(RoundedCornerShape(14.dp))
-                                .background(if (selected) c.onSurface else c.surfaceContainerHigh)
-                                .pressable { selectedSort = label }
-                                .padding(horizontal = 13.dp, vertical = 9.dp),
-                        )
-                    }
+            if (Account.signedIn) item {
+                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ChannelAvatar(Account.profile?.avatar, Account.profile?.name ?: "You", size = 32)
+                    Spacer(Modifier.width(14.dp))
+                    val line = c.outline
+                    Text(
+                        "Add a comment…", color = c.onSurfaceVariant, fontSize = 17.sp,
+                        modifier = Modifier.weight(1f).pressable { focusTick++ }
+                            .drawBehind { drawLine(line, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx()) }
+                            .padding(bottom = 8.dp),
+                    )
                 }
             }
             items(state.comments, key = { it.id }) { comment -> CommentRow(comment, state) }
@@ -412,7 +424,7 @@ fun CommentsPanel(state: CommentsState, partialTop: Dp, onClose: () -> Unit) {
             }
             item { Spacer(Modifier.height(12.dp)) }
         }
-        if (Account.signedIn) Composer(state) else Text(
+        if (Account.signedIn) Composer(state, focusTick) else Text(
             "Sign in to comment.",
             color = c.onSurfaceVariant, fontSize = 13.sp,
             modifier = Modifier.fillMaxWidth().background(c.surfaceContainer).padding(horizontal = 20.dp, vertical = 14.dp),
@@ -550,7 +562,7 @@ fun PlayerPanel(
 
 /** Text field pinned to the bottom of the sheet; Send (or Enter) posts and dismisses the keyboard. */
 @Composable
-private fun Composer(state: CommentsState) {
+private fun Composer(state: CommentsState, focusTick: Int = 0) {
     val c = MaterialTheme.colorScheme
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
@@ -565,7 +577,7 @@ private fun Composer(state: CommentsState) {
         state.post()
     }
     // Tapping Reply focuses the field.
-    LaunchedEffect(state.replyingTo) { if (state.replyingTo != null) runCatching { requester.requestFocus() } }
+    LaunchedEffect(state.replyingTo, focusTick) { if (state.replyingTo != null || focusTick > 0) runCatching { requester.requestFocus() } }
     Column(Modifier.fillMaxWidth().background(c.surfaceContainer).padding(horizontal = 12.dp, vertical = 10.dp)) {
         state.replyingTo?.let { target ->
             Row(Modifier.padding(start = 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -619,133 +631,132 @@ private fun CommentRow(comment: Comment, state: CommentsState, isReply: Boolean 
     val c = MaterialTheme.colorScheme
     val context = LocalContext.current
     var moreOpen by remember(comment.id) { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(start = if (isReply) 62.dp else 20.dp, end = 20.dp, top = 10.dp, bottom = 6.dp)) {
-        ChannelAvatar(comment.avatar, comment.author, size = if (isReply) 28 else 36)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (comment.pinned) Icon(Icons.Rounded.PushPin, "Pinned", tint = c.onSurfaceVariant, modifier = Modifier.size(14.dp))
-                Text(comment.displayName(), fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                comment.ago?.let { Text(it, color = c.onSurfaceVariant, fontSize = 12.sp, maxLines = 1) }
-                Box {
-                    Icon(
-                        Icons.Rounded.MoreVert,
-                        "Comment options",
-                        tint = c.onSurfaceVariant,
-                        modifier = Modifier.size(22.dp).pressable { moreOpen = true },
-                    )
-                    androidx.compose.material3.DropdownMenu(
-                        expanded = moreOpen,
-                        onDismissRequest = { moreOpen = false },
-                    ) {
-                        androidx.compose.material3.DropdownMenuItem(
-                            text = { Text("Share") },
-                            onClick = {
-                                state.currentVideoId?.let { shareLink(context, "https://youtu.be/$it", comment.text) }
-                                moreOpen = false
-                            },
-                        )
-                        androidx.compose.material3.DropdownMenuItem(
-                            text = { Text("Copy") },
-                            onClick = {
-                                val clip = android.content.ClipData.newPlainText("Comment", comment.text)
-                                context.getSystemService(android.content.ClipboardManager::class.java)?.setPrimaryClip(clip)
-                                android.widget.Toast.makeText(context, "Comment copied", android.widget.Toast.LENGTH_SHORT).show()
-                                moreOpen = false
-                            },
-                        )
+    var expanded by remember(comment.id) { mutableStateOf(false) }
+    var overflows by remember(comment.id) { mutableStateOf(false) }
+    val hasReplies = !isReply && comment.replyCount > 0 && comment.repliesToken != null
+    val repliesOpen = state.replies.containsKey(comment.id)
+    val threadLine = Color(0xFF4A4A4A)
+    val startPad = if (isReply) 64.dp else 20.dp
+    val avatarSize = if (isReply) 24 else 36
+    Column(
+        Modifier.fillMaxWidth().then(
+            if (hasReplies) Modifier.drawBehind {
+                val x = (20 + 18).dp.toPx()
+                val top = (10 + 36 + 6).dp.toPx()
+                val path = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(x, top)
+                    if (repliesOpen) lineTo(x, size.height - 8.dp.toPx())
+                    else {
+                        val end = size.height - 24.dp.toPx()
+                        lineTo(x, end - 14.dp.toPx())
+                        quadraticBezierTo(x, end, x + 16.dp.toPx(), end)
                     }
                 }
-            }
-            Spacer(Modifier.height(3.dp))
-            SelectionContainer {
-                Text(comment.text, fontSize = 14.sp, lineHeight = 20.sp)
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // Like / Unlike (signed in): fills inner button with squish, and count follows.
-                val isLiked = state.liked[comment.id] == true
-                val canLike = Account.signedIn && !comment.id.startsWith("local-")
-                val likeTint = if (isLiked) c.primary else c.onSurfaceVariant
-                Row(
-                    Modifier
-                        .pressable(enabled = canLike) { state.toggleLike(comment) { state.postError = it } }
-                        .padding(vertical = 4.dp, horizontal = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        painter = painterResource(if (isLiked) R.drawable.yt_fill_experimental_thumb_up_vd_theme_24 else R.drawable.yt_outline_experimental_thumb_up_vd_theme_24),
-                        contentDescription = if (isLiked) "Unlike" else "Like",
-                        tint = likeTint,
-                        modifier = Modifier
-                            .size(16.dp)
-                            .squishOn(isLiked),
-                    )
-                    val count = comment.likes + if (isLiked) 1 else 0
-                    if (count > 0) {
-                        Spacer(Modifier.width(5.dp))
-                        Text(formatCount(count.toLong()), color = likeTint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                drawPath(path, threadLine, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx()))
+            } else Modifier,
+        ),
+    ) {
+        Row(Modifier.fillMaxWidth().padding(start = startPad, end = 12.dp, top = 12.dp, bottom = 4.dp)) {
+            ChannelAvatar(comment.avatar, comment.author, size = avatarSize)
+            Spacer(Modifier.width(if (isReply) 12.dp else 16.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (comment.pinned) Icon(Icons.Rounded.PushPin, "Pinned", tint = c.onSurfaceVariant, modifier = Modifier.padding(end = 6.dp).size(14.dp))
+                    Text(comment.displayName(), fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    comment.ago?.let { Text(it, color = c.onSurfaceVariant, fontSize = 13.sp, maxLines = 1, modifier = Modifier.padding(start = 6.dp)) }
+                    Spacer(Modifier.weight(1f))
+                    Box {
+                        Icon(
+                            painterResource(R.drawable.ic_more_vert), "Comment options", tint = c.onSurface,
+                            modifier = Modifier.size(28.dp).pressable { moreOpen = true }.padding(2.dp),
+                        )
+                        androidx.compose.material3.DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text("Share") },
+                                onClick = {
+                                    state.currentVideoId?.let { shareLink(context, "https://youtu.be/$it", comment.text) }
+                                    moreOpen = false
+                                },
+                            )
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text("Copy") },
+                                onClick = {
+                                    val clip = android.content.ClipData.newPlainText("Comment", comment.text)
+                                    context.getSystemService(android.content.ClipboardManager::class.java)?.setPrimaryClip(clip)
+                                    android.widget.Toast.makeText(context, "Comment copied", android.widget.Toast.LENGTH_SHORT).show()
+                                    moreOpen = false
+                                },
+                            )
+                        }
                     }
                 }
-                Spacer(Modifier.width(8.dp))
-                val isDisliked = state.disliked[comment.id] == true
-                val dislikeTint = if (isDisliked) c.primary else c.onSurfaceVariant
-                Box(
-                    Modifier
-                        .pressable(enabled = canLike) { state.toggleDislike(comment) { state.postError = it } }
-                        .padding(vertical = 4.dp, horizontal = 2.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painter = painterResource(if (isDisliked) R.drawable.yt_fill_experimental_thumb_down_vd_theme_24 else R.drawable.yt_outline_experimental_thumb_down_vd_theme_24),
-                        contentDescription = if (isDisliked) "Remove dislike" else "Dislike",
-                        tint = dislikeTint,
-                        modifier = Modifier
-                            .size(16.dp)
-                            .squishOn(isDisliked),
+                SelectionContainer {
+                    Text(
+                        comment.text, fontSize = 15.sp, lineHeight = 21.sp,
+                        maxLines = if (expanded) Int.MAX_VALUE else 4, overflow = TextOverflow.Ellipsis,
+                        onTextLayout = { if (!expanded) overflows = it.hasVisualOverflow },
                     )
                 }
-                if (comment.hearted) {
-                    Spacer(Modifier.width(12.dp))
-                    Icon(Icons.Rounded.Favorite, "Hearted by creator", tint = c.primary, modifier = Modifier.size(14.dp))
+                if (overflows && !expanded) {
+                    Text("Read more", color = c.onSurfaceVariant, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(top = 4.dp).pressable { expanded = true })
                 }
-                if (Account.signedIn && !comment.id.startsWith("local-")) {
-                    Spacer(Modifier.width(16.dp))
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val isLiked = state.liked[comment.id] == true
+                    val canLike = Account.signedIn && !comment.id.startsWith("local-")
+                    val likeTint = if (isLiked) c.primary else c.onSurface
                     Row(
-                        Modifier.pressable { state.startReply(comment) }.padding(vertical = 2.dp),
+                        Modifier.pressable(enabled = canLike) { state.toggleLike(comment) { state.postError = it } }.padding(vertical = 6.dp, horizontal = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(painterResource(R.drawable.ic_comment), null, tint = c.onSurfaceVariant, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Reply", color = c.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                        Icon(
+                            painter = painterResource(if (isLiked) R.drawable.yt_fill_experimental_thumb_up_vd_theme_24 else R.drawable.yt_outline_experimental_thumb_up_vd_theme_24),
+                            contentDescription = if (isLiked) "Unlike" else "Like", tint = likeTint,
+                            modifier = Modifier.size(20.dp).squishOn(isLiked),
+                        )
+                        val count = comment.likes + if (isLiked) 1 else 0
+                        if (count > 0) {
+                            Spacer(Modifier.width(8.dp))
+                            Text(formatCount(count.toLong()), color = c.onSurfaceVariant, fontSize = 14.sp)
+                        }
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    val isDisliked = state.disliked[comment.id] == true
+                    Box(Modifier.pressable(enabled = canLike) { state.toggleDislike(comment) { state.postError = it } }.padding(vertical = 6.dp, horizontal = 2.dp)) {
+                        Icon(
+                            painter = painterResource(if (isDisliked) R.drawable.yt_fill_experimental_thumb_down_vd_theme_24 else R.drawable.yt_outline_experimental_thumb_down_vd_theme_24),
+                            contentDescription = if (isDisliked) "Remove dislike" else "Dislike",
+                            tint = if (isDisliked) c.primary else c.onSurface,
+                            modifier = Modifier.size(20.dp).squishOn(isDisliked),
+                        )
+                    }
+                    if (comment.hearted) {
+                        Spacer(Modifier.width(16.dp))
+                        Box(Modifier.size(26.dp).clip(CircleShape).background(c.surfaceContainerHigh), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.Favorite, "Hearted by creator", tint = Color(0xFFFF4E45), modifier = Modifier.size(15.dp))
+                        }
+                    }
+                    if (Account.signedIn && !comment.id.startsWith("local-")) {
+                        Spacer(Modifier.width(20.dp))
+                        Text("Reply", fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.pressable { state.startReply(comment) }.padding(vertical = 6.dp))
                     }
                 }
-            }
-            if (!isReply && comment.replyCount > 0 && comment.repliesToken != null) {
-                val open = state.replies.containsKey(comment.id)
-                val busy = state.repliesLoading[comment.id] == true
-                Row(
-                    modifier = Modifier
-                        .padding(top = 6.dp)
-                        .pressable { if (open) state.hideReplies(comment) else state.loadReplies(comment) }
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        if (open) "Hide replies" else "${comment.replyCount} ${if (comment.replyCount == 1) "reply" else "replies"}",
-                        color = c.primary,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 13.sp,
-                    )
-                    if (busy) {
+                if (hasReplies) {
+                    val busy = state.repliesLoading[comment.id] == true
+                    Row(
+                        modifier = Modifier.padding(top = 10.dp, bottom = 6.dp)
+                            .pressable { if (repliesOpen) state.hideReplies(comment) else state.loadReplies(comment) },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("${comment.replyCount} ${if (comment.replyCount == 1) "reply" else "replies"}", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         Spacer(Modifier.width(8.dp))
-                        MaterialLoader(color = c.primary, size = 16.dp)
+                        if (busy) MaterialLoader(color = c.onSurface, size = 16.dp)
+                        else Icon(painterResource(R.drawable.expand_more), null, tint = c.onSurface, modifier = Modifier.size(22.dp).rotate(if (repliesOpen) 180f else 0f))
                     }
                 }
             }
         }
-    }
-    if (!isReply) {
-        state.replies[comment.id]?.forEach { reply -> CommentRow(reply, state, isReply = true) }
+        if (!isReply) state.replies[comment.id]?.forEach { reply -> CommentRow(reply, state, isReply = true) }
     }
 }

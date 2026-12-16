@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.clickable
@@ -244,6 +245,8 @@ fun Modifier.prefetchOnPress(videoId: String): Modifier = pointerInput(videoId) 
 
 /** Long-pressing any video opens its options (Play next, Add to queue, …). Provided by the app shell. */
 val LocalVideoMenu = staticCompositionLocalOf<(VideoItem) -> Unit> { {} }
+/** Opens the "Save to playlist" popup (the same one the player uses). */
+val LocalSavePlaylist = staticCompositionLocalOf<(VideoItem) -> Unit> { {} }
 
 @Composable
 fun Thumbnail(
@@ -335,6 +338,7 @@ private fun rememberAmbient(url: String?): Color {
 fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val c = MaterialTheme.colorScheme
     val menu = LocalVideoMenu.current
+    val savePlaylist = LocalSavePlaylist.current
     val shape = RoundedCornerShape(28.dp)
     val ambient = rememberAmbient(video.thumbnail)
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -382,21 +386,24 @@ fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifi
                 val rest = metaLine("", video.views, video.uploaded)
                 if (rest.isNotEmpty()) Text(rest, color = c.onSurfaceVariant, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            CardAction(if (liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp, "Like", if (liked) c.primary else c.onSurface) {
+            CardAction(
+                androidx.compose.ui.res.painterResource(if (liked) R.drawable.yt_fill_experimental_thumb_up_vd_theme_24 else R.drawable.yt_outline_experimental_thumb_up_vd_theme_24),
+                "Like", if (liked) c.primary else c.onSurface,
+            ) {
                 if (!Account.signedIn) return@CardAction
                 val before = liked
                 liked = !before
                 scope.launch { runCatching { InnerTube.setLike(video.id, if (before) LikeStatus.None else LikeStatus.Like) }.onFailure { liked = before } }
             }
-            CardAction(Icons.Outlined.ChatBubbleOutline, "Comments", c.onSurface, onClick)
-            CardAction(Icons.Outlined.BookmarkBorder, "Save to playlist", c.onSurface) { menu(video) }
-            CardAction(Icons.Rounded.MoreVert, "More", c.onSurface) { menu(video) }
+            CardAction(androidx.compose.ui.res.painterResource(R.drawable.ic_comment), "Comments", c.onSurface, onClick)
+            CardAction(androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.AutoMirrored.Rounded.PlaylistAdd), "Save to playlist", c.onSurface) { savePlaylist(video) }
+            CardAction(androidx.compose.ui.res.painterResource(R.drawable.ic_more_vert), "More", c.onSurface) { menu(video) }
         }
     }
 }
 
 @Composable
-private fun CardAction(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, tint: Color, onClick: () -> Unit) {
+private fun CardAction(icon: androidx.compose.ui.graphics.painter.Painter, description: String, tint: Color, onClick: () -> Unit) {
     Box(Modifier.size(38.dp).clip(CircleShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
         Icon(icon, description, tint = tint, modifier = Modifier.size(22.dp))
     }
