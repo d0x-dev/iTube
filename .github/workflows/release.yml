@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+      - '[0-9]*.[0-9]*.[0-9]*'
   workflow_dispatch:
     inputs:
       release_tag:
@@ -84,12 +85,28 @@ jobs:
           name: itube-release-apks
           path: app/build/outputs/apk/release/iTube-*-release.apk
 
+      - name: Prepare GitHub Release assets
+        if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
+        run: |
+          TAG="${{ inputs.release_tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          mkdir -p release_assets
+          for apk in app/build/outputs/apk/release/iTube-*-release.apk; do
+            name=$(basename "$apk")
+            if [ "$name" = "iTube-universal-release.apk" ]; then
+              cp "$apk" "release_assets/iTube_v${VERSION}_signed.apk"
+            else
+              cp "$apk" "release_assets/$name"
+            fi
+          done
+          ls -lh release_assets/
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.release_tag || github.ref_name }}
-          files: app/build/outputs/apk/release/iTube-*-release.apk
+          files: release_assets/*.apk
           generate_release_notes: true
 
       - name: Send raw APKs to Telegram
