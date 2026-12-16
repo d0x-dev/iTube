@@ -530,7 +530,8 @@ fun AirStreamApp() {
                 Tab.Home -> HomeScreen(
                     lib, shorts, contentPadding, onOpen = player::open,
                     onOpenShort = { short ->
-                        shorts.openFromHome(short.id)
+                        if (tab != Tab.Shorts) shortsFrom = tab
+                        shorts.openExternal(short)
                         tab = Tab.Shorts
                     },
                     onPlayCollection = { collection ->

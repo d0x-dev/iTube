@@ -469,14 +469,17 @@ class ShortsState(context: Context, private val scope: CoroutineScope) {
         }
     }
 
-    /** Puts a Short opened from a channel at the front of the Shorts pager. */
+    /** Puts a tapped Short at the front of the Shorts pager and drops any mismatched prewarmed player. */
     fun openExternal(item: VideoItem) {
         pageJob?.cancel()
+        releasePlayers()
         items = listOf(item) + items.filter { it.id != item.id }
         index = 0
         userPaused = false
         progress = 0f
         feedVersion++
+        if (items.size <= 1 && next == null) pendingFresh = true
+        want(item.id)
     }
 
     /**
@@ -697,7 +700,12 @@ class ShortsState(context: Context, private val scope: CoroutineScope) {
         val cur = index.coerceIn(0, list.lastIndex)
         // Players follow the pages around this one; one that falls out is reused for a new one.
         val window = (cur - 1)..(cur + 2)
-        pool.forEach { p -> if (p.index != -1 && p.index !in window) { assigned.remove(p.index); p.free() } }
+        pool.forEach { p ->
+            if (p.index != -1 && (p.index !in window || p.id != list.getOrNull(p.index)?.id)) {
+                assigned.remove(p.index)
+                p.free()
+            }
+        }
         for (i in window) {
             if (i !in list.indices || assigned[i] != null) continue
             val p = pool.firstOrNull { it.index == -1 } ?: if (pool.size < PoolSize) ShortPlayer(app, this).also(pool::add) else break

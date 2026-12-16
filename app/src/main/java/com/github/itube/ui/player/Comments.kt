@@ -362,7 +362,6 @@ fun CommentsPanel(state: CommentsState, partialTop: Dp, onClose: () -> Unit) {
     val c = MaterialTheme.colorScheme
     var selectedSort by remember { mutableStateOf("Top comments") }
     var sortOpen by remember { mutableStateOf(false) }
-    var focusTick by remember { mutableStateOf(0) }
     PlayerPanel(
         partialTop = partialTop,
         onClose = onClose,
@@ -397,19 +396,6 @@ fun CommentsPanel(state: CommentsState, partialTop: Dp, onClose: () -> Unit) {
         }
         LaunchedEffect(nearEnd) { if (nearEnd) state.loadMore() }
         LazyColumn(state = list, modifier = listModifier) {
-            if (Account.signedIn) item {
-                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    ChannelAvatar(Account.profile?.avatar, Account.profile?.name ?: "You", size = 32)
-                    Spacer(Modifier.width(14.dp))
-                    val line = c.outline
-                    Text(
-                        "Add a comment…", color = c.onSurfaceVariant, fontSize = 17.sp,
-                        modifier = Modifier.weight(1f).pressable { focusTick++ }
-                            .drawBehind { drawLine(line, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx()) }
-                            .padding(bottom = 8.dp),
-                    )
-                }
-            }
             items(state.comments, key = { it.id }) { comment -> CommentRow(comment, state) }
             if (state.loading || state.hasMore) item {
                 Box(Modifier.fillMaxWidth().padding(20.dp), Alignment.Center) {
@@ -424,7 +410,7 @@ fun CommentsPanel(state: CommentsState, partialTop: Dp, onClose: () -> Unit) {
             }
             item { Spacer(Modifier.height(12.dp)) }
         }
-        if (Account.signedIn) Composer(state, focusTick) else Text(
+        if (Account.signedIn) Composer(state) else Text(
             "Sign in to comment.",
             color = c.onSurfaceVariant, fontSize = 13.sp,
             modifier = Modifier.fillMaxWidth().background(c.surfaceContainer).padding(horizontal = 20.dp, vertical = 14.dp),
@@ -562,7 +548,7 @@ fun PlayerPanel(
 
 /** Text field pinned to the bottom of the sheet; Send (or Enter) posts and dismisses the keyboard. */
 @Composable
-private fun Composer(state: CommentsState, focusTick: Int = 0) {
+private fun Composer(state: CommentsState) {
     val c = MaterialTheme.colorScheme
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
@@ -577,7 +563,7 @@ private fun Composer(state: CommentsState, focusTick: Int = 0) {
         state.post()
     }
     // Tapping Reply focuses the field.
-    LaunchedEffect(state.replyingTo, focusTick) { if (state.replyingTo != null || focusTick > 0) runCatching { requester.requestFocus() } }
+    LaunchedEffect(state.replyingTo) { if (state.replyingTo != null) runCatching { requester.requestFocus() } }
     Column(Modifier.fillMaxWidth().background(c.surfaceContainer).padding(horizontal = 12.dp, vertical = 10.dp)) {
         state.replyingTo?.let { target ->
             Row(Modifier.padding(start = 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {

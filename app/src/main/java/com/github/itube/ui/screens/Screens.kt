@@ -170,6 +170,7 @@ fun HomeScreen(
         header = { ScreenHeader(title = "iTube", brandMark = true) { UpdateAction(); AccountAction(onAccount) } },
     ) { top ->
         if (signedIn && lib.home.sections.isNotEmpty()) {
+            val pacedSections = remember(lib.home.sections) { paceHomeSections(lib.home.sections) }
             FeedList(
                 lib.home,
                 contentPadding.withTop(top),
@@ -177,7 +178,7 @@ fun HomeScreen(
                 videosOverride = emptyList(),
                 header = {
                     if (lib.home.chips.isNotEmpty()) item(key = "homeChips") { HomeChipRow(lib) }
-                    lib.home.sections.forEachIndexed { i, section ->
+                    pacedSections.forEachIndexed { i, section ->
                         when (section) {
                             is HomeSection.Videos -> items(section.items, key = { "v-${it.id}" }) { v -> VideoCard(v, onClick = { onOpen(v) }) }
                             is HomeSection.Shorts -> item(key = "shorts-$i") { ShortsRail(section.title, section.items, onOpenShort) }
@@ -256,52 +257,114 @@ private fun HomeChipRow(lib: LibraryData) {
     }
 }
 
+/** Keeps all logged-in YouTube Home items while pacing 2x2 Shorts shelves with video distance between them. */
+private fun paceHomeSections(sections: List<HomeSection>): List<HomeSection> {
+    val minVideosBetweenShorts = 3
+    val out = mutableListOf<HomeSection>()
+    val pendingShorts = ArrayDeque<HomeSection.Shorts>()
+    val seenVideos = HashSet<String>()
+    val seenShorts = HashSet<String>()
+    var videosSinceShorts = 0
+    var emittedAnyShorts = false
+
+    fun enqueueShorts(title: String, items: List<VideoItem>) {
+        val unique = items.filter { seenShorts.add(it.id) }
+        unique.chunked(4).forEach { chunk ->
+            pendingShorts.addLast(HomeSection.Shorts(title, chunk))
+        }
+    }
+
+    fun tryEmitQueuedShort(): Boolean {
+        val nextShort = pendingShorts.removeFirstOrNull() ?: return false
+        out += nextShort
+        videosSinceShorts = 0
+        emittedAnyShorts = true
+        return true
+    }
+
+    for (section in sections) {
+        when (section) {
+            is HomeSection.Videos -> {
+                val unique = section.items.filter { seenVideos.add(it.id) }
+                if (unique.isEmpty()) continue
+                var offset = 0
+                while (offset < unique.size) {
+                    if (pendingShorts.isNotEmpty() && videosSinceShorts >= minVideosBetweenShorts) {
+                        tryEmitQueuedShort()
+                        continue
+                    }
+                    val needed = if (pendingShorts.isNotEmpty()) (minVideosBetweenShorts - videosSinceShorts).coerceAtLeast(1) else unique.size - offset
+                    val end = (offset + needed).coerceAtMost(unique.size)
+                    val slice = unique.subList(offset, end)
+                    out += HomeSection.Videos(slice)
+                    videosSinceShorts += slice.size
+                    offset = end
+                    if (pendingShorts.isNotEmpty() && videosSinceShorts >= minVideosBetweenShorts) {
+                        tryEmitQueuedShort()
+                    }
+                }
+            }
+            is HomeSection.Shorts -> {
+                enqueueShorts(section.title, section.items)
+                if (videosSinceShorts >= minVideosBetweenShorts) {
+                    tryEmitQueuedShort()
+                }
+            }
+            is HomeSection.Shelf -> out += section
+            is HomeSection.Collections -> out += section
+        }
+    }
+    if (!emittedAnyShorts && pendingShorts.isNotEmpty()) {
+        tryEmitQueuedShort()
+    }
+    return out
+}
+
 /** A compact real Shorts rail, sourced from the same InnerTube feed as the Shorts tab. */
 @Composable
 private fun HomeShortsShelf(shorts: List<VideoItem>, shelfIndex: Int, onOpenShort: (VideoItem) -> Unit) {
     ShortsRail("Shorts", shorts.drop(shelfIndex * 4).take(4), onOpenShort)
 }
 
-/** Shorts in 2x2 groups (same size as the original shelf), each with its caption and views. */
+/** One 2x2 Shorts group, each card showing its caption and views. */
 @Composable
 private fun ShortsRail(title: String, shorts: List<VideoItem>, onOpenShort: (VideoItem) -> Unit) {
-    if (shorts.isEmpty()) return
+    val shelfShorts = shorts.take(4)
+    if (shelfShorts.isEmpty()) return
     val menu = LocalVideoMenu.current
-    shorts.chunked(4).forEachIndexed { group, shelfShorts ->
-        Column(Modifier.padding(top = 4.dp, bottom = 6.dp)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("i", color = Color(0xFFFF0000), fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
-                Text(title.ifBlank { "Shorts" }, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
-            }
-            shelfShorts.chunked(2).forEachIndexed { rowIndex, rowShorts ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    rowShorts.forEach { short ->
-                        Box(
-                            Modifier.weight(1f).aspectRatio(9f / 16f)
-                                .prefetchOnPress(short.id)
-                                .pressable(pressedScale = 0.98f, onLongClick = { menu(short) }, onClick = { onOpenShort(short) })
-                                .clip(RoundedCornerShape(16.dp)),
-                        ) {
-                            Thumbnail(url = short.shortThumbnail, modifier = Modifier.fillMaxSize(), radius = 0, fallbackUrl = short.thumbnail)
-                            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.42f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.78f))))
-                            if (group == 0 && rowIndex == 0) {
-                                Box(
-                                    Modifier.align(Alignment.TopStart).padding(8.dp).clip(RoundedCornerShape(6.dp))
-                                        .background(Color.White).padding(horizontal = 8.dp, vertical = 3.dp),
-                                ) { Text("New", color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
-                            }
-                            Icon(
-                                Icons.Rounded.MoreVert, "Short options", tint = Color.White,
-                                modifier = Modifier.align(Alignment.TopEnd).padding(7.dp).size(19.dp).clickable { menu(short) },
-                            )
-                            Column(Modifier.align(Alignment.BottomStart).padding(horizontal = 10.dp, vertical = 11.dp)) {
-                                Text(short.title, color = Color.White, fontSize = 14.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                if (short.views > 0) Text("${formatCount(short.views)} views", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
-                            }
+    Column(Modifier.padding(top = 4.dp, bottom = 6.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("i", color = Color(0xFFFF0000), fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+            Text(title.ifBlank { "Shorts" }, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+        }
+        shelfShorts.chunked(2).forEachIndexed { rowIndex, rowShorts ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                rowShorts.forEach { short ->
+                    Box(
+                        Modifier.weight(1f).aspectRatio(9f / 16f)
+                            .prefetchOnPress(short.id)
+                            .pressable(pressedScale = 0.98f, onLongClick = { menu(short) }, onClick = { onOpenShort(short) })
+                            .clip(RoundedCornerShape(16.dp)),
+                    ) {
+                        Thumbnail(url = short.shortThumbnail, modifier = Modifier.fillMaxSize(), radius = 0, fallbackUrl = short.thumbnail)
+                        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.42f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.78f))))
+                        if (rowIndex == 0) {
+                            Box(
+                                Modifier.align(Alignment.TopStart).padding(8.dp).clip(RoundedCornerShape(6.dp))
+                                    .background(Color.White).padding(horizontal = 8.dp, vertical = 3.dp),
+                            ) { Text("New", color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                        }
+                        Icon(
+                            Icons.Rounded.MoreVert, "Short options", tint = Color.White,
+                            modifier = Modifier.align(Alignment.TopEnd).padding(7.dp).size(19.dp).clickable { menu(short) },
+                        )
+                        Column(Modifier.align(Alignment.BottomStart).padding(horizontal = 10.dp, vertical = 11.dp)) {
+                            Text(short.title, color = Color.White, fontSize = 14.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (short.views > 0) Text("${formatCount(short.views)} views", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
                         }
                     }
-                    if (rowShorts.size == 1) Spacer(Modifier.weight(1f))
                 }
+                if (rowShorts.size == 1) Spacer(Modifier.weight(1f))
             }
         }
     }
