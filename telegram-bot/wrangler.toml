@@ -1,0 +1,6 @@
+name = "itube-apk-bot"
+main = "src/index.js"
+compatibility_date = "2025-12-01"
+
+[vars]
+GITHUB_REPO = "d0x-dev/iTube"
