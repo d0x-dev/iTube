@@ -1,6 +1,10 @@
 const TELEGRAM_API = "https://api.telegram.org/bot";
 const URL_FETCH_MAX_BYTES = 19 * 1024 * 1024;
 const APK_MIME = "application/vnd.android.package-archive";
+const KEY_DEFAULT_CHAT = "default_chat_id";
+const KEY_WORKFLOW_APKS = "latest_workflow_apks";
+const KEY_ACTION_COOLDOWN = "last_action_dispatch_ms";
+const ACTION_COOLDOWN_MS = 45_000;
 
 export default {
   async fetch(request, env, ctx) {
@@ -8,6 +12,26 @@ export default {
 
     if (request.method === "GET" && url.pathname === "/") {
       return json({ ok: true, service: "itube-apk-bot", repo: env.GITHUB_REPO });
+    }
+
+    if (url.pathname === "/default-chat" && request.method === "GET") {
+      if (!isNotifyAuthorized(request, env)) {
+        return new Response("Unauthorized", { status: 401 });
+      }
+      const chatId = await env.BOT_STATE.get(KEY_DEFAULT_CHAT);
+      return json({ chat_id: chatId || "" });
+    }
+
+    if (url.pathname === "/workflow-complete" && request.method === "POST") {
+      if (!isNotifyAuthorized(request, env)) {
+        return new Response("Unauthorized", { status: 401 });
+      }
+      const payload = await request.json().catch(() => null);
+      if (!payload || !Array.isArray(payload.apks) || payload.apks.length === 0) {
+        return new Response("Bad Request", { status: 400 });
+      }
+      await env.BOT_STATE.put(KEY_WORKFLOW_APKS, JSON.stringify(payload));
+      return json({ ok: true, saved: payload.apks.length });
     }
 
     if (request.method === "POST" && url.pathname === "/webhook") {
@@ -29,6 +53,11 @@ export default {
   },
 };
 
+function isNotifyAuthorized(request, env) {
+  if (!env.BOT_NOTIFY_SECRET) return false;
+  return request.headers.get("X-Bot-Notify-Secret") === env.BOT_NOTIFY_SECRET;
+}
+
 async function handleUpdate(update, env) {
   try {
     if (update.callback_query) {
@@ -40,10 +69,14 @@ async function handleUpdate(update, env) {
     if (!msg?.chat?.id) return;
 
     const chatId = msg.chat.id;
+    await env.BOT_STATE.put(KEY_DEFAULT_CHAT, String(chatId));
+
     const text = (msg.text || "").trim();
     const cmd = text.split(/\s+/)[0]?.split("@")[0]?.toLowerCase();
 
-    if (cmd === "/apk" || cmd === "/all" || cmd === "/latest") {
+    if (cmd === "/action" || cmd === "/build") {
+      await triggerReleaseWorkflow(chatId, env);
+    } else if (cmd === "/apk" || cmd === "/all" || cmd === "/latest") {
       await sendAllApks(chatId, env);
     } else if (cmd === "/start" || cmd === "/help") {
       await sendMenu(chatId, env);
@@ -62,12 +95,113 @@ async function handleCallback(query, env) {
   await tg(env, "answerCallbackQuery", { callback_query_id: query.id }).catch(() => {});
   if (!chatId) return;
 
+  await env.BOT_STATE.put(KEY_DEFAULT_CHAT, String(chatId));
+
   if (data === "all") {
     await sendAllApks(chatId, env);
+  } else if (data === "action") {
+    await triggerReleaseWorkflow(chatId, env);
   } else if (data.startsWith("one:")) {
     const index = Number(data.slice(4));
     await sendSingleApk(chatId, index, env);
   }
+}
+
+async function triggerReleaseWorkflow(chatId, env) {
+  if (!env.GITHUB_TOKEN) {
+    await tg(env, "sendMessage", {
+      chat_id: chatId,
+      text: "GitHub token is not configured on the bot worker.",
+    });
+    return;
+  }
+
+  const now = Date.now();
+  const lastRaw = await env.BOT_STATE.get(KEY_ACTION_COOLDOWN);
+  const lastMs = Number(lastRaw || 0);
+  if (lastMs > 0 && now - lastMs < ACTION_COOLDOWN_MS) {
+    const waitSec = Math.ceil((ACTION_COOLDOWN_MS - (now - lastMs)) / 1000);
+    await tg(env, "sendMessage", {
+      chat_id: chatId,
+      text: `Release workflow was just triggered. Please wait ${waitSec}s before triggering another run.`,
+    });
+    return;
+  }
+
+  const workflow = env.RELEASE_WORKFLOW || "release.yml";
+  const dispatchUrl = `https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/${workflow}/dispatches`;
+  const res = await fetch(dispatchUrl, {
+    method: "POST",
+    headers: {
+      "User-Agent": "iTube-Telegram-Bot/1.0",
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      ref: "main",
+      inputs: {
+        notify_chat_id: String(chatId),
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    await tg(env, "sendMessage", {
+      chat_id: chatId,
+      text: `Failed to trigger Release workflow (GitHub ${res.status}): ${errText.slice(0, 200)}`,
+    });
+    return;
+  }
+
+  await env.BOT_STATE.put(KEY_ACTION_COOLDOWN, String(now));
+
+  const actionsUrl = `https://github.com/${env.GITHUB_REPO}/actions/workflows/${workflow}`;
+  await tg(env, "sendMessage", {
+    chat_id: chatId,
+    text:
+      `🚀 <b>Release workflow started!</b>\n` +
+      `Building signed release APKs on <code>main</code>.\n` +
+      `All raw <code>.apk</code> files will be sent here automatically once the build finishes (~5–6 min).\n\n` +
+      `🔗 <a href="${actionsUrl}">View workflow runs</a>`,
+    parse_mode: "HTML",
+    disable_web_page_preview: true,
+  });
+}
+
+async function getLatestApkSource(env) {
+  const [wfRaw, release] = await Promise.all([
+    env.BOT_STATE.get(KEY_WORKFLOW_APKS),
+    fetchLatestRelease(env).catch(() => null),
+  ]);
+
+  let wf = null;
+  if (wfRaw) {
+    try {
+      wf = JSON.parse(wfRaw);
+    } catch {}
+  }
+
+  if (wf && Array.isArray(wf.apks) && wf.apks.length > 0) {
+    const wfTime = Date.parse(wf.created_at || "") || 0;
+    const relTime = Date.parse(release?.publishedAt || "") || 0;
+    if (!release || wfTime >= relTime) {
+      return {
+        label: `build #${wf.run_number || "latest"}${wf.sha ? ` (${wf.sha})` : ""}`,
+        apks: wf.apks,
+      };
+    }
+  }
+
+  if (release && release.apks.length > 0) {
+    return {
+      label: release.tag,
+      apks: release.apks,
+    };
+  }
+
+  return null;
 }
 
 async function fetchLatestRelease(env) {
@@ -93,37 +227,40 @@ function extractRelease(rel) {
   return {
     tag: rel.tag_name || "latest",
     name: rel.name || rel.tag_name || "iTube",
+    publishedAt: rel.published_at || rel.created_at || "",
     htmlUrl: rel.html_url,
     apks,
   };
 }
 
 async function sendMenu(chatId, env) {
-  const rel = await fetchLatestRelease(env);
-  if (rel.apks.length === 0) {
+  const source = await getLatestApkSource(env);
+  if (!source || source.apks.length === 0) {
     await tg(env, "sendMessage", {
       chat_id: chatId,
-      text: `No APK files found in release ${rel.tag}.`,
+      text: "No APK files found yet. Send /action to build the latest Release APKs.",
     });
     return;
   }
 
   const keyboard = [
-    [{ text: `📦 Send All ${rel.apks.length} APKs (Raw)`, callback_data: "all" }],
+    [{ text: `📦 Send All ${source.apks.length} APKs (Raw)`, callback_data: "all" }],
+    [{ text: "🚀 Run Release Action", callback_data: "action" }],
   ];
 
-  for (let i = 0; i < rel.apks.length; i += 2) {
-    const row = [apkButton(rel.apks[i], i)];
-    if (rel.apks[i + 1]) row.push(apkButton(rel.apks[i + 1], i + 1));
+  for (let i = 0; i < source.apks.length; i += 2) {
+    const row = [apkButton(source.apks[i], i)];
+    if (source.apks[i + 1]) row.push(apkButton(source.apks[i + 1], i + 1));
     keyboard.push(row);
   }
 
   await tg(env, "sendMessage", {
     chat_id: chatId,
     text:
-      `<b>iTube ${escapeHtml(rel.tag)}</b>\n` +
+      `<b>iTube (${escapeHtml(source.label)})</b>\n` +
       `Tap below to receive raw <code>.apk</code> files directly (no zip).\n\n` +
-      `• /apk — Send all ${rel.apks.length} raw APKs`,
+      `• /apk — Send all ${source.apks.length} latest raw APKs\n` +
+      `• /action — Run Release workflow & auto-send new APKs`,
     parse_mode: "HTML",
     reply_markup: { inline_keyboard: keyboard },
   });
@@ -141,25 +278,25 @@ function apkButton(asset, index) {
 }
 
 async function sendAllApks(chatId, env) {
-  const rel = await fetchLatestRelease(env);
-  if (rel.apks.length === 0) {
+  const source = await getLatestApkSource(env);
+  if (!source || source.apks.length === 0) {
     await tg(env, "sendMessage", {
       chat_id: chatId,
-      text: `No APK files found in release ${rel.tag}.`,
+      text: "No APK files found yet. Send /action to build the latest Release APKs.",
     });
     return;
   }
 
   await tg(env, "sendMessage", {
     chat_id: chatId,
-    text: `Sending all ${rel.apks.length} raw APKs from <b>iTube ${escapeHtml(rel.tag)}</b>…`,
+    text: `Sending all ${source.apks.length} raw APKs from <b>iTube ${escapeHtml(source.label)}</b>…`,
     parse_mode: "HTML",
   });
 
   const failed = [];
-  for (const asset of rel.apks) {
+  for (const asset of source.apks) {
     try {
-      await sendApkAsset(chatId, asset, rel.tag, env);
+      await sendApkAsset(chatId, asset, source.label, env);
     } catch (err) {
       console.error(`Failed sending ${asset.name}:`, err);
       failed.push(asset);
@@ -168,7 +305,11 @@ async function sendAllApks(chatId, env) {
 
   if (failed.length > 0) {
     const links = failed
-      .map((a) => `• <a href="${escapeHtml(a.browser_download_url)}">${escapeHtml(a.name)}</a> (${formatSize(a.size)})`)
+      .map((a) =>
+        a.browser_download_url
+          ? `• <a href="${escapeHtml(a.browser_download_url)}">${escapeHtml(a.name)}</a> (${formatSize(a.size)})`
+          : `• ${escapeHtml(a.name)} (${formatSize(a.size)})`
+      )
       .join("\n");
     await tg(env, "sendMessage", {
       chat_id: chatId,
@@ -180,31 +321,43 @@ async function sendAllApks(chatId, env) {
 }
 
 async function sendSingleApk(chatId, index, env) {
-  const rel = await fetchLatestRelease(env);
-  const asset = rel.apks[index];
+  const source = await getLatestApkSource(env);
+  const asset = source?.apks?.[index];
   if (!asset) {
-    await tg(env, "sendMessage", { chat_id: chatId, text: "APK not found in latest release." });
+    await tg(env, "sendMessage", { chat_id: chatId, text: "APK not found in latest build." });
     return;
   }
 
   await tg(env, "sendChatAction", { chat_id: chatId, action: "upload_document" }).catch(() => {});
   try {
-    await sendApkAsset(chatId, asset, rel.tag, env);
+    await sendApkAsset(chatId, asset, source.label, env);
   } catch (err) {
     console.error(`Failed sending ${asset.name}:`, err);
     await tg(env, "sendMessage", {
       chat_id: chatId,
-      text: `Direct upload failed for ${asset.name}. Download link:\n${asset.browser_download_url}`,
+      text: asset.browser_download_url
+        ? `Direct upload failed for ${asset.name}. Download link:\n${asset.browser_download_url}`
+        : `Direct upload failed for ${asset.name}.`,
     });
   }
 }
 
-async function sendApkAsset(chatId, asset, tag, env) {
-  const caption = `iTube ${tag} • ${asset.name} (${formatSize(asset.size)})`;
+async function sendApkAsset(chatId, asset, label, env) {
+  const caption = `iTube ${label} • ${asset.name} (${formatSize(asset.size)})`;
 
   await tg(env, "sendChatAction", { chat_id: chatId, action: "upload_document" }).catch(() => {});
 
-  // Try Telegram server-side URL fetch first for files <= 19 MB (saves Worker bandwidth & time).
+  // Instant Telegram file_id delivery when cached from the latest workflow run.
+  if (asset.file_id) {
+    await tg(env, "sendDocument", {
+      chat_id: chatId,
+      document: asset.file_id,
+      caption,
+    });
+    return;
+  }
+
+  // Fallback for GitHub Release assets: try URL fetch <= 19 MB, else zero-copy stream upload.
   if (asset.size > 0 && asset.size <= URL_FETCH_MAX_BYTES) {
     try {
       const redirectRes = await fetch(asset.browser_download_url, { redirect: "manual" });
@@ -221,7 +374,6 @@ async function sendApkAsset(chatId, asset, tag, env) {
     }
   }
 
-  // Stream raw APK directly via multipart/form-data (works up to Telegram's 50 MB limit with minimal Worker RAM).
   await streamDocumentUpload(chatId, asset, caption, env);
 }
 

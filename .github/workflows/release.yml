@@ -10,6 +10,10 @@ on:
         description: 'Optional tag name to publish a GitHub Release (leave empty to only build and upload APK artifacts)'
         required: false
         type: string
+      notify_chat_id:
+        description: 'Optional Telegram chat ID to receive the built raw APKs'
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -87,3 +91,92 @@ jobs:
           tag_name: ${{ inputs.release_tag || github.ref_name }}
           files: app/build/outputs/apk/release/iTube-*-release.apk
           generate_release_notes: true
+
+      - name: Send raw APKs to Telegram
+        if: success()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          BOT_NOTIFY_SECRET: ${{ secrets.BOT_NOTIFY_SECRET }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          NOTIFY_CHAT_ID: ${{ inputs.notify_chat_id }}
+          BOT_WORKER_URL: https://itube-apk-bot.darkxvenom44.workers.dev
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ]; then
+            echo "TELEGRAM_BOT_TOKEN not set; skipping Telegram notification."
+            exit 0
+          fi
+
+          CHAT_ID="$NOTIFY_CHAT_ID"
+          if [ -z "$CHAT_ID" ] && [ -n "$BOT_NOTIFY_SECRET" ]; then
+            CHAT_ID=$(curl -fsS -H "X-Bot-Notify-Secret: $BOT_NOTIFY_SECRET" "$BOT_WORKER_URL/default-chat" | jq -r '.chat_id // empty' || true)
+          fi
+          if [ -z "$CHAT_ID" ]; then
+            CHAT_ID="$TELEGRAM_CHAT_ID"
+          fi
+          if [ -z "$CHAT_ID" ]; then
+            echo "No Telegram chat_id configured yet; message the bot first or set TELEGRAM_CHAT_ID."
+            exit 0
+          fi
+
+          SHORT_SHA="${GITHUB_SHA::7}"
+          curl -fsS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" \
+            -H "Content-Type: application/json" \
+            -d "$(jq -n --arg chat "$CHAT_ID" --arg run "$GITHUB_RUN_NUMBER" --arg sha "$SHORT_SHA" \
+              '{chat_id:$chat, parse_mode:"HTML", text:("✅ <b>Release build #"+$run+"</b> (<code>"+$sha+"</code>) finished! Sending raw APKs…")}')" >/dev/null
+
+          apks_json="[]"
+          shopt -s nullglob
+          for apk in app/build/outputs/apk/release/iTube-*-release.apk; do
+            fname=$(basename "$apk")
+            fsize=$(stat -c%s "$apk")
+            mb=$(awk "BEGIN {printf \"%.1f\", $fsize/1048576}")
+            resp=$(curl -fsS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendDocument" \
+              -F "chat_id=$CHAT_ID" \
+              -F "document=@$apk;type=application/vnd.android.package-archive" \
+              -F "caption=iTube build #$GITHUB_RUN_NUMBER ($SHORT_SHA) • $fname ($mb MB)")
+            file_id=$(printf '%s' "$resp" | jq -r '.result.document.file_id // empty')
+            if [ -n "$file_id" ]; then
+              apks_json=$(printf '%s' "$apks_json" | jq \
+                --arg name "$fname" \
+                --arg file_id "$file_id" \
+                --argjson size "$fsize" \
+                '. + [{name:$name, file_id:$file_id, size:$size}]')
+            fi
+          done
+
+          if [ -n "$BOT_NOTIFY_SECRET" ] && [ "$(printf '%s' "$apks_json" | jq 'length')" -gt 0 ]; then
+            payload=$(jq -n \
+              --arg run_id "$GITHUB_RUN_ID" \
+              --arg run_number "$GITHUB_RUN_NUMBER" \
+              --arg sha "$SHORT_SHA" \
+              --arg ref "$GITHUB_REF_NAME" \
+              --arg created_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              --argjson apks "$apks_json" \
+              '{run_id:$run_id, run_number:$run_number, sha:$sha, ref:$ref, created_at:$created_at, apks:$apks}')
+            curl -fsS -X POST "$BOT_WORKER_URL/workflow-complete" \
+              -H "Content-Type: application/json" \
+              -H "X-Bot-Notify-Secret: $BOT_NOTIFY_SECRET" \
+              -d "$payload" >/dev/null
+          fi
+
+      - name: Notify Telegram on failure
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          BOT_NOTIFY_SECRET: ${{ secrets.BOT_NOTIFY_SECRET }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          NOTIFY_CHAT_ID: ${{ inputs.notify_chat_id }}
+          BOT_WORKER_URL: https://itube-apk-bot.darkxvenom44.workers.dev
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ]; then exit 0; fi
+          CHAT_ID="$NOTIFY_CHAT_ID"
+          if [ -z "$CHAT_ID" ] && [ -n "$BOT_NOTIFY_SECRET" ]; then
+            CHAT_ID=$(curl -fsS -H "X-Bot-Notify-Secret: $BOT_NOTIFY_SECRET" "$BOT_WORKER_URL/default-chat" | jq -r '.chat_id // empty' || true)
+          fi
+          if [ -z "$CHAT_ID" ]; then CHAT_ID="$TELEGRAM_CHAT_ID"; fi
+          if [ -z "$CHAT_ID" ]; then exit 0; fi
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          curl -fsS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" \
+            -H "Content-Type: application/json" \
+            -d "$(jq -n --arg chat "$CHAT_ID" --arg run "$GITHUB_RUN_NUMBER" --arg url "$run_url" \
+              '{chat_id:$chat, parse_mode:"HTML", text:("❌ <b>Release build #"+$run+" failed.</b>\n<a href=\""+$url+"\">View logs</a>")}')" >/dev/null || true
